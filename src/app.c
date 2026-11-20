@@ -2,7 +2,8 @@
  * A dot bounces across the screen (frames, waiting in px->key()); the last
  * key pressed is shown by its place and printed on the USB console; ENTER
  * plays a sound; the clock and the battery are shown; and how many times
- * the app has run is kept in a file in its folder. ON ends it.
+ * the app has run is kept in a file in its folder. EXIT (ON) ends it, after
+ * the firmware's "Quit HELLO?".
  * Replace this file with your own app_main(). */
 #include <stdio.h>
 
@@ -29,14 +30,9 @@ static int key_before(uint32_t t) {
 
 static void draw(int dot_x, int dot_y, const char *last_key, int runs) {
     char line[40];
-    px_datetime_t now;
-    px->datetime(&now);
 
     px->clear();
-    px->fill(0, 0, PX_SCREEN_W, 12, 1);
-    px->text(2, 0, "PX-42F App Template", PX_FONT_SMALL, 1);
-    snprintf(line, sizeof(line), "%02ld:%02ld", (long) now.hour, (long) now.min);
-    px->text(PX_SCREEN_W - 2 - px->text_width(line, PX_FONT_SMALL), 0, line, PX_FONT_SMALL, 1);
+    px->ui_title("PX-42F App Template", NULL); /* the standard title bar, the time at its right */
 
     px->text(4, 18, "Hello!", PX_FONT_LARGE, 0);
     snprintf(line, sizeof(line), "Last key: %s", last_key);
@@ -48,7 +44,7 @@ static void draw(int dot_x, int dot_y, const char *last_key, int runs) {
     px->line(0, 70, PX_SCREEN_W - 1, 70, 1);
     px->fill(dot_x, dot_y, 4, 4, 1);
     px->line(0, 108, PX_SCREEN_W - 1, 108, 1);
-    px->text(4, 112, "ENTER: a sound    ON: back to the menu", PX_FONT_MINI, 0);
+    px->text(4, 112, "ENTER: a sound    EXIT: quit (it asks)", PX_FONT_MINI, 0);
     px->show();
 }
 

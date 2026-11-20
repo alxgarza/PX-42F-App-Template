@@ -1,8 +1,8 @@
 /* A PX-42F app: everything in one block at PX_APP_BASE (px_app.h), the
- * header first, then the zeroed bss, then the heap up to the end of the
- * app's 128 KB. */
+ * header first (and the icon, if any), then the zeroed bss, then the heap up to the end of the
+ * app's 160 KB. */
 MEMORY {
-    RAM (rwx) : ORIGIN = 0x20060000, LENGTH = 128K
+    RAM (rwx) : ORIGIN = 0x20058000, LENGTH = 160K /* PX_APP_BASE, PX_APP_RAM */
 }
 
 ENTRY(px_app_header)
@@ -10,6 +10,7 @@ ENTRY(px_app_header)
 SECTIONS {
     .image : {
         KEEP(*(.px_header))
+        KEEP(*(.px_icon)) /* right after the header, if the app has one: px_app.h */
         *(.text .text.*)
         *(.glue_7 .glue_7t .vfp11_veneer .v4_bx .iplt .rel.iplt .igot.plt) /* the linker's stubs */
         *(.rodata .rodata.*)

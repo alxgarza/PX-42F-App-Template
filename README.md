@@ -117,6 +117,7 @@ int app_main(void) {
 | Serial | `serial_write` `serial_read`. `printf()` also goes to the USB console. |
 | Infrared | `ir_send(burst)` |
 | Power | `battery_mv` `usb_connected`; `on_key` (version 3): ON as a key, for an app that asks before leaving |
+| Alarms (version 6) | `alarm_set(when, text)` sets one of the calculator's alarms: it rings at that time even with the calculator off, and after the app ends. `alarm_clear` takes back this app's, and only this app's |
 | Shapes (version 5) | `box`, `ellipse` (a circle too), `thick_line` and `polygon`, each with a thickness: 0 filled, 1 one pixel, n pixels. The code is in the firmware's flash, so it costs an app no RAM |
 | MIDI (version 4) | `midi_play` plays a `.mid` file on the firmware's synthesizer (24 notes, 16 channels, drums on channel 10), not waiting; `midi_status` gives its length, position and the channels sounding |
 | Decimal numbers (version 2) | `dec` (arithmetic, powers, logarithms, trigonometry, Gamma…), `dec_from_int` `dec_to_int` `dec_from_string` `dec_to_string` `dec_cmp` `dec_class`: Plus42's own 34-digit decimals |
@@ -141,7 +142,7 @@ saves something there.
   can take ON as an ordinary key instead (`px->on_key(1)`, API version 3).
   Return `PX_EXIT_OFF` to turn the calculator off, or `PX_EXIT_MENU` to go
   back to the menu.
-- **RAM.** Code, data and variables share 128 KB; `malloc()` gets what's left.
+- **RAM.** Code, data and variables share 160 KB; `malloc()` gets what's left.
   `make` prints how much that is. The stack is the firmware's (32 KB, part of
   it already in use): keep big arrays `static`, not local.
 - **Flash.** Saving writes the calculator's flash: save a high score, not
@@ -160,7 +161,7 @@ saves something there.
 | `px42f/px_app.h` | The contract with the firmware: every function, every constant. Copied from the firmware (PX-42F-Plus); don't edit it. |
 | `px42f/px.h` | What your code includes. |
 | `px42f/runtime.c` | The `.bin`'s header and entry, `malloc()`'s memory, and `printf()` to the console. |
-| `px42f/app.ld` | Places the app at 0x20060000, where the calculator loads it. |
+| `px42f/app.ld` | Places the app at 0x20058000, where the calculator loads it. |
 | `px42f/pxbin.py` | Turns the linked app into the `.bin`: size and checksum. |
 | `sim/` | The simulator: `sim.c`, the calculator's fonts and PNG writer, `live.py` and `live.html` (the live simulator), and `drive/`. |
 | `tools/sync_framework.sh` | Copies `px_app.h` (from the firmware) and `px42f/`, `sim/` into every app project next to this one, so they never differ. `--check` only reports. Run it after changing the framework. |

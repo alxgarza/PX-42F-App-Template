@@ -4,9 +4,9 @@
 #   tools/sync_framework.sh           copy them into each sibling project
 #   tools/sync_framework.sh --check   only say which differ (exit 1 if any)
 #
-# px_app.h and px_draw.c/.h come from the firmware (../PX-42F-Plus: the originals);
+# px_app.h, px_draw.c/.h and ui.c/.h come from the firmware (../PX-42F-Plus: the originals);
 # px42f/ and sim/ (not sim/drive, which is each app's own) from here.
-# Sibling projects: every ../PX-42F-* folder with a px42f/ folder.
+# Sibling projects: every sibling folder with a px42f/ folder (PX-42F-*, PX-*, Contacts...).
 set -e
 cd "$(dirname "$0")/.."
 HERE=$PWD
@@ -22,7 +22,7 @@ if [ -f "$FIRMWARE" ]; then
         status=1
         [ $CHECK = 0 ] && cp "$FIRMWARE" px42f/px_app.h
     fi
-    for draw in px_draw.c px_draw.h; do
+    for draw in px_draw.c px_draw.h ui.c ui.h; do
         if ! cmp -s "../PX-42F-Plus/$draw" "sim/$draw"; then
             echo "differs: sim/$draw (the firmware's is newer or changed)"
             status=1
@@ -33,7 +33,7 @@ else
     echo "no firmware project at $FIRMWARE: px_app.h not checked against it"
 fi
 
-for project in ../PX-42F-*/; do
+for project in ../*/; do
     project=${project%/}
     [ "$project" = ".." ] && continue
     [ -d "$project/px42f" ] || continue

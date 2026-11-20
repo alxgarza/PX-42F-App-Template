@@ -11,8 +11,9 @@
  * and NAME). Words, in order:
  *   R0C0 .. R6C5      press that key (down, then up on the next key() call);
  *                     also SIGMA, XEQ, ENTER, BACKSPACE, UP, DOWN, SHIFT, RS
- *   ON                ON: ends the app (key() returns PX_KEY_QUIT) -- or,
- *                     after on_key(1), a key like the others (PX_KEY_ON)
+ *   ON                ON: asks "Quit NAME?" as the firmware does (ENTER
+ *                     then quits: key() returns PX_KEY_QUIT) -- or, after
+ *                     on_key(1), a key like the others (PX_KEY_ON)
  *   QUIT              end the app, as the Sleep Timer does (when it next
  *                     waits for a key: a running program finishes first)
  *   250               let 250 ms pass
@@ -20,11 +21,15 @@
  *   serial:TEXT       TEXT arrives on the serial port, then Enter (a CR);
  *                     "_" in it stands for a space
  *   type:TEXT         the same, with no Enter after it: keys typed one by one
+ *   printer:usb       where prints go, as Settings -> Printer says: the USB
+ *   printer:ir        port with a terminal open (as the simulator starts),
+ *   printer:off       the HP 82240B (24 characters a line, 1.8 s each, its
+ *                     buffer 6 lines), or nowhere
  * Time is virtual: it moves on through the pauses, and by 1 ms each time
  * the app asks for it (millis()) -- an app that computes without waiting
  * still sees time pass, and its key checks still come round.
  * After the last word the app is ended as by QUIT. Sounds, the serial port's
- * output and IR transmissions are printed.
+ * output, IR transmissions and printed lines ("print |TEXT|") are printed.
  *
  *   build/sim --live DRIVE_DIR FRAME_FD
  *
@@ -54,6 +59,16 @@
 #include "sim_dec.h"
 #include "px.h"
 #include "px_draw.h"
+#include "ui.h"
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+/* In a web page (sim/web.html, `make web`): live, but the screen and the
+ * sounds go to the page's Module.pxEmit and the keys' lines come from its
+ * Module.pxLine (-1: none waiting), and waiting gives the page its turn. */
+EM_JS(void, web_emit, (int tag, const void *data, int len), { Module.pxEmit(tag, data, len); });
+EM_JS(int, web_line, (char *buf, int size), { return Module.pxLine(buf, size); });
+#endif
 
 #ifndef SIM_APP_DIR
 #define SIM_APP_DIR "/BIN/APPS/APP"
@@ -69,6 +84,12 @@ static int word_count, next_word;
 static uint32_t now_ms, word_left_ms;
 static int pending_up = -1;
 static bool on_is_key;
+/* ON as the firmware takes it: a short press asks "Quit NAME?" (SIM_ASK)
+ * unless the app took ON as a key, or a dialog is up (there it's a key). */
+#define SIM_ASK (-10)
+static bool asking;
+static uint32_t paused_ms;   /* in dialogs: millis() stands still */
+static bool swallow[256];    /* live: keys pressed in a dialog, their letting go not the app's */
 static uint32_t seed = 12345;
 static FILE *files[PX_FILES_OPEN];
 static char serial_in[4096];
@@ -102,6 +123,10 @@ static uint32_t stamp(void) {
 
 /* One message to the page: a letter, then len bytes. */
 static void emit(char tag, const void *data, size_t len) {
+#ifdef __EMSCRIPTEN__
+    web_emit(tag, data, (int) len);
+    return;
+#endif
     const uint8_t *p = (const uint8_t *) &tag;
     size_t left = 1;
     for (int part = 0; part < 2; part++) {
@@ -177,6 +202,11 @@ static void sim_thick_line(int x0, int y0, int x1, int y1, int t, int black) {
 
 static void sim_polygon(const px_point_t *points, int n, int t, int black) {
     px_draw_polygon(&screen_canvas, points, n, t, black);
+}
+
+static void sim_sprite(int x, int y, int w, int h, const uint8_t *bits, const uint8_t *mask, int stride,
+                       int mode, int flags) {
+    px_draw_sprite(&screen_canvas, x, y, w, h, bits, mask, stride, mode, flags);
 }
 
 static void sim_line(int x0, int y0, int x1, int y1, int black) {
@@ -282,6 +312,8 @@ static bool is_time(const char *w, long *ms) {
 
 /* Lets up to ms pass (< 0: until a key), taking shots on the way; stops at
  * a key or the end of the script. Returns the ms that passed. */
+static int printer_target = PX_PRINTER_USB;
+
 static uint32_t pass_time(int ms) {
     uint32_t passed = 0;
     long t;
@@ -289,6 +321,12 @@ static uint32_t pass_time(int ms) {
         const char *w = words[next_word];
         if (strncmp(w, "shot:", 5) == 0) {
             save_shot(w + 5);
+            next_word++;
+        } else if (strncmp(w, "printer:", 8) == 0) {
+            printer_target = strcmp(w + 8, "ir") == 0        ? PX_PRINTER_IR
+                             : strcmp(w + 8, "thermal") == 0 ? PX_PRINTER_THERMAL
+                             : strcmp(w + 8, "off") == 0     ? PX_PRINTER_OFF
+                                                             : PX_PRINTER_USB;
             next_word++;
         } else if (strncmp(w, "serial:", 7) == 0 || strncmp(w, "type:", 5) == 0) {
             bool enter = w[0] == 's';
@@ -327,9 +365,9 @@ static void live_line(char *line) {
         const char *name = line + (down ? 5 : 3);
         bool on = strcasecmp(name, "ON") == 0;
         int key = on ? PX_KEY_ON : key_by_name(name);
-        if (on && !on_is_key) {
+        if (on && !on_is_key && !asking) {
             if (down)
-                quit_asked = true;
+                push_event(SIM_ASK);
         } else if (key >= 0)
             push_event(down ? key : key | PX_KEY_RELEASED);
     } else if (strncmp(line, "serial ", 7) == 0) {
@@ -342,13 +380,38 @@ static void live_line(char *line) {
     }
 }
 
+/* Live: ms go by (in a page, the page runs meanwhile). */
+static void live_wait(int ms) {
+#ifdef __EMSCRIPTEN__
+    emscripten_sleep((unsigned) (ms > 0 ? ms : 0));
+#else
+    if (ms > 0)
+        usleep((useconds_t) ms * 1000);
+#endif
+}
+
 /* Waits up to ms (< 0: as long as it takes) for stdin to say something, and
  * acts on the lines that come. */
 static void live_input(int ms) {
+#ifdef __EMSCRIPTEN__
+    /* the page's lines, looked at every 16 ms till one comes or ms are up */
+    for (int waited = 0;;) {
+        char line[256];
+        bool got = false;
+        while (web_line(line, sizeof(line)) >= 0) {
+            live_line(line);
+            got = true;
+        }
+        if (got || quit_asked || (ms >= 0 && waited >= ms))
+            return;
+        int step = ms < 0 || ms - waited > 16 ? 16 : ms - waited;
+        live_wait(step);
+        waited += step;
+    }
+#endif
     struct pollfd p = {0, POLLIN, 0};
     if (!input_open) {
-        if (ms > 0)
-            usleep((useconds_t) ms * 1000);
+        live_wait(ms);
         return;
     }
     if (poll(&p, 1, ms) <= 0)
@@ -381,6 +444,12 @@ static int live_key(int wait_ms) {
             int key = events[event_first];
             event_first = (event_first + 1) % EVENTS_MAX;
             event_count--;
+            if (key >= 0 && (key & PX_KEY_RELEASED) && swallow[key & 0xFF]) {
+                swallow[key & 0xFF] = false;
+                continue;
+            }
+            if (key >= 0 && !(key & PX_KEY_RELEASED) && asking)
+                swallow[key & 0xFF] = true;
             return key;
         }
         if (serial_arrived) {
@@ -403,7 +472,7 @@ static int live_key(int wait_ms) {
     }
 }
 
-static int sim_key(int wait_ms) {
+static int sim_key_raw(int wait_ms) {
     if (live)
         return live_key(wait_ms);
     if (pending_up >= 0) {
@@ -435,8 +504,10 @@ static int sim_key(int wait_ms) {
         return PX_KEY_NONE;
     }
     const char *w = words[next_word++];
-    if (strcasecmp(w, "QUIT") == 0 || (strcasecmp(w, "ON") == 0 && !on_is_key))
+    if (strcasecmp(w, "QUIT") == 0)
         return PX_KEY_QUIT;
+    if (strcasecmp(w, "ON") == 0 && !on_is_key && !asking)
+        return SIM_ASK;
     if (strcasecmp(w, "ON") == 0) {
         pending_up = PX_KEY_ON;
         return PX_KEY_ON;
@@ -446,24 +517,143 @@ static int sim_key(int wait_ms) {
     return key;
 }
 
+static bool ask_quit(void);
+
+/* key(), with ON's question answered here: STAY goes on waiting. */
+static int sim_key(int wait_ms) {
+    for (;;) {
+        int k = sim_key_raw(wait_ms);
+        if (k != SIM_ASK)
+            return k;
+        if (ask_quit())
+            return PX_KEY_QUIT;
+        if (wait_ms >= 0)
+            return PX_KEY_NONE;
+    }
+}
+
 static uint32_t sim_millis(void) {
     if (live)
-        return live_clock();
-    if (pass_time(1) == 0)
+        return live_clock() - paused_ms;
+    /* A shot waits for key() or sleep(): millis() mid-drawing would take
+     * it before the screen is there. */
+    if ((next_word < word_count && strncmp(words[next_word], "shot:", 5) == 0) || pass_time(1) == 0)
         now_ms++; /* at a key: time moves on all the same */
-    return now_ms;
+    return now_ms - paused_ms;
 }
 
 static void sim_sleep(int ms) {
     if (live) {
         flush_frame();
-        if (ms > 0)
-            usleep((useconds_t) ms * 1000);
+        live_wait(ms);
         return;
     }
     uint32_t passed = pass_time(ms > 0 ? ms : 0);
     if (ms > 0 && passed < (uint32_t) ms)
         now_ms += (uint32_t) ms - passed; /* at a key: it waits for key() */
+}
+
+/* ----- the standard screens (ui.c, the firmware's own), on the sim's screen ----- */
+
+static bool ui_shift;
+
+static int ui_key(void) {
+    while (true) {
+        int k = sim_key(-1);
+        if (k == PX_KEY_QUIT)
+            return PX_UI_QUIT;
+        if (k < 0 || (k & PX_KEY_RELEASED))
+            continue;
+        if (k == PX_KEY_SHIFT) {
+            ui_shift = !ui_shift;
+            return UI_REDRAW;
+        }
+        if (ui_shift)
+            k |= UI_SHIFTED;
+        ui_shift = false;
+        return k;
+    }
+}
+
+static int ui_shifted(void) {
+    return ui_shift;
+}
+
+static void ui_clock(char *buf, int size) {
+    snprintf(buf, (size_t) size, "12:00PM");
+}
+
+static void ui_beep(void) {
+}
+
+static const ui_port_t sim_ui = {sim_fill, sim_text, sim_text_width, sim_show, ui_key, ui_shifted, ui_clock, ui_beep};
+
+static int sim_ui_message(const char *title, const char *const *lines, int count, const char *const *tabs) {
+    return ui_message(&sim_ui, title, lines, count, tabs);
+}
+static int sim_ui_list(px_ui_list_t *list) {
+    return ui_list(&sim_ui, list);
+}
+static int sim_ui_form(px_ui_form_t *form) {
+    return ui_form(&sim_ui, form);
+}
+static int sim_ui_pulldown(int y, int h, const char *const *items, int count, int *choice) {
+    return ui_pulldown(&sim_ui, y, h, items, count, choice);
+}
+static int sim_ui_text(const char *title, const char *prompt, char *text, int max, int chars) {
+    return ui_text(&sim_ui, title, prompt, text, max, chars);
+}
+static int sim_ui_number(const char *title, const char *prompt, int *value, int min, int max) {
+    return ui_number(&sim_ui, title, prompt, value, min, max);
+}
+static int sim_ui_date(const char *title, int *year, int *month, int *day) {
+    return ui_date(&sim_ui, title, year, month, day);
+}
+static int sim_ui_time(const char *title, const char *prompt, int *hours, int *minutes, int *seconds, int flags) {
+    return ui_time(&sim_ui, title, prompt, hours, minutes, seconds, flags);
+}
+
+static void sim_ui_title(const char *title, const char *right) {
+    ui_title(&sim_ui, title, right);
+}
+static void sim_ui_tabs(const char *const *tabs) {
+    ui_tabs(&sim_ui, tabs);
+}
+
+static int sim_ui_view(const char *title, const char *text) {
+    return ui_view(&sim_ui, title, text);
+}
+
+static int sim_ui_view_leave(const char *title, const char *text, const char *leave) {
+    return ui_view_leave(&sim_ui, title, text, leave != NULL ? leave : "EXIT");
+}
+
+/* As the firmware's: the app's screen comes back after it, millis() stands
+ * still meanwhile, and the keys pressed in it aren't the app's. */
+static int sim_ui_dialog(int icon, const char *text, const char *left, const char *right) {
+    static uint8_t under[sizeof(screen)];
+    memcpy(under, screen, sizeof(screen));
+    bool was_asking = asking;
+    uint32_t since = stamp();
+    asking = true;
+    int r = ui_dialog(&sim_ui, icon, text, left, right);
+    asking = was_asking;
+    paused_ms += stamp() - since;
+    if (!live)
+        pending_up = -1;
+    ui_shift = false;
+    if (r != PX_UI_QUIT) {
+        memcpy(screen, under, sizeof(screen));
+        sim_show();
+    }
+    return r;
+}
+
+static bool ask_quit(void) {
+    const char *name = strrchr(SIM_APP_DIR, '/');
+    char question[48];
+    snprintf(question, sizeof(question), "Quit %.32s?", name != NULL ? name + 1 : SIM_APP_DIR);
+    return sim_ui_dialog(PX_UI_ICON_CAUTION, question, "QUIT", "STAY") != PX_UI_BACK;
 }
 
 static void sim_datetime(px_datetime_t *now) { /* 2026-10-27 12:00 when the app starts */
@@ -635,7 +825,7 @@ static int live_play(const char *path, bool wait) {
     emit('S', on_drive, strlen(on_drive));
     sound_end_ms = stamp() + (uint32_t) (ms > 0 ? ms : 0);
     if (wait && ms > 0)
-        usleep((useconds_t) ms * 1000);
+        live_wait(ms);
     return 0;
 }
 
@@ -773,6 +963,99 @@ static void sim_ir_send(const px_ir_burst_t *b) {
     printf(b->count > 8 ? " ...\n" : "\n");
 }
 
+/* ----- printing (version 7) -----
+ * The HP 82240B: when each line still in its buffer will have printed. */
+#define IR_LINE_MS     1800
+#define IR_BUFFER_LINES 6 /* 190 bytes, 29 a text line */
+static uint32_t ir_done[IR_BUFFER_LINES];
+static int ir_pending;
+
+static int sim_printer(void) {
+    return printer_target;
+}
+
+static int sim_print_ready(void) {
+    while (ir_pending > 0 && ir_done[0] <= stamp()) {
+        memmove(ir_done, ir_done + 1, sizeof(ir_done[0]) * (size_t) --ir_pending);
+    }
+    return printer_target != PX_PRINTER_IR || ir_pending < IR_BUFFER_LINES;
+}
+
+/* stop: NULL, or asked while it waits for room. False if it said to stop. */
+static bool ir_line(int (*stop)(void)) {
+    while (!sim_print_ready()) {
+        if (stop != NULL && stop())
+            return false;
+        sim_sleep(10);
+    }
+    uint32_t start = ir_pending > 0 && ir_done[ir_pending - 1] > stamp() ? ir_done[ir_pending - 1] : stamp();
+    ir_done[ir_pending++] = start + IR_LINE_MS;
+    return true;
+}
+
+static void print_line(const char *text, int length) {
+    printf("%6u ms  print |", stamp());
+    for (int i = 0; i < length; i++) {
+        unsigned char c = (unsigned char) text[i];
+        if (c >= 32 && c < 127)
+            putchar(c);
+        else
+            printf("\\x%02X", c);
+    }
+    printf("|\n");
+}
+
+static int sim_print_text(const char *text, int length) {
+    if (printer_target == PX_PRINTER_OFF)
+        return -1;
+    if (printer_target == PX_PRINTER_USB) {
+        print_line(text, length);
+        return 0;
+    }
+    do { /* 24 to a line on the paper; the HP 82240B's pace, not the thermal printer's */
+        int n = length < PX_PRINT_COLUMNS ? length : PX_PRINT_COLUMNS;
+        if (printer_target == PX_PRINTER_IR)
+            ir_line(NULL);
+        print_line(text, n);
+        text += n;
+        length -= n;
+    } while (length > 0);
+    return 0;
+}
+
+/* The screen as it goes to the USB port: 2 x 2 pixels a character. */
+static void print_blocks(void) {
+    static const char *const quadrant[16] = {" ", "▘", "▝", "▀", "▖", "▌", "▞", "▛",
+                                             "▗", "▚", "▐", "▜", "▄", "▙", "▟", "█"};
+    for (int y = 0; y < PX_SCREEN_H; y += 2) {
+        printf("%6u ms  print |", stamp());
+        for (int x = 0; x < PX_SCREEN_W; x += 2) {
+            int q = sim_get_pixel(x, y) | sim_get_pixel(x + 1, y) << 1 | sim_get_pixel(x, y + 1) << 2
+                    | sim_get_pixel(x + 1, y + 1) << 3;
+            fputs(quadrant[q], stdout);
+        }
+        printf("|\n");
+    }
+}
+
+static int sim_print_screen(int (*stop)(void)) {
+    if (printer_target == PX_PRINTER_OFF)
+        return -1;
+    if (printer_target == PX_PRINTER_USB || printer_target == PX_PRINTER_THERMAL) {
+        print_blocks(); /* the thermal printer prints it dot for dot: the blocks show it */
+        return 0;
+    }
+    printf("%6u ms  print screen on the HP 82240B\n", stamp());
+    for (int band = 0; band < (PX_SCREEN_W + 7) / 8; band++) {
+        if (!ir_line(stop) || (stop != NULL && stop())) {
+            printf("%6u ms  print screen stopped after %d lines\n", stamp(), band + 1);
+            return 1;
+        }
+    }
+    printf("%6u ms  print screen sent\n", stamp());
+    return 0;
+}
+
 static int sim_battery_mv(void) {
     return 4000;
 }
@@ -783,6 +1066,52 @@ static int sim_usb_connected(void) {
 
 static void sim_on_key(int on) {
     on_is_key = on != 0;
+}
+
+/* The calculator's alarms (version 6): this app's, printed as they're set.
+ * They don't ring here -- the calculator rings them, outside apps. */
+static struct {
+    px_datetime_t when;
+    char text[PX_ALARM_TEXT_MAX + 1];
+} sim_alarms[32];
+static int sim_alarm_count;
+
+static long sim_days(int y, int m, int d) { /* since 1970 */
+    y -= m <= 2;
+    long era = y / 400, yoe = y - era * 400, doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+
+static int sim_alarm_set(const px_datetime_t *w, const char *text) {
+    static const int month_days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    bool leap = (w->year % 4 == 0 && w->year % 100 != 0) || w->year % 400 == 0;
+    size_t n = strnlen(text, PX_ALARM_TEXT_MAX + 1);
+    bool ok = n > 0 && n <= PX_ALARM_TEXT_MAX && (unsigned char) text[0] != 94 && w->year >= 1970
+              && w->year <= 2199 && w->month >= 1 && w->month <= 12 && w->day >= 1
+              && w->day <= month_days[w->month - 1] + (w->month == 2 && leap)
+              && w->hour >= 0 && w->hour <= 23 && w->min >= 0 && w->min <= 59 && w->sec >= 0 && w->sec <= 59
+              && sim_alarm_count < 32;
+    if (ok) {
+        px_datetime_t now;
+        sim_datetime(&now);
+        long at = sim_days(w->year, w->month, w->day) * 86400 + (w->hour * 60 + w->min) * 60 + w->sec;
+        ok = at > sim_days(now.year, now.month, now.day) * 86400 + (now.hour * 60 + now.min) * 60 + now.sec;
+    }
+    printf("%6u ms  alarm %04d-%02d-%02d %02d:%02d:%02d \"%.*s\"%s\n", stamp(), (int) w->year, (int) w->month,
+           (int) w->day, (int) w->hour, (int) w->min, (int) w->sec, PX_ALARM_TEXT_MAX, text, ok ? "" : ": refused");
+    if (!ok)
+        return -1;
+    sim_alarms[sim_alarm_count].when = *w;
+    snprintf(sim_alarms[sim_alarm_count].text, sizeof(sim_alarms[0].text), "%s", text);
+    sim_alarm_count++;
+    return 0;
+}
+
+static int sim_alarm_clear(void) {
+    int n = sim_alarm_count;
+    sim_alarm_count = 0;
+    printf("%6u ms  alarms cleared: %d\n", stamp(), n);
+    return n;
 }
 
 static const px_api_t sim_api = {
@@ -837,9 +1166,37 @@ static const px_api_t sim_api = {
         .ellipse = sim_ellipse,
         .thick_line = sim_thick_line,
         .polygon = sim_polygon,
+        .alarm_set = sim_alarm_set,
+        .alarm_clear = sim_alarm_clear,
+        .printer = sim_printer,
+        .print_ready = sim_print_ready,
+        .print_text = sim_print_text,
+        .print_screen = sim_print_screen,
+        .sprite = sim_sprite,
+        .ui_message = sim_ui_message,
+        .ui_list = sim_ui_list,
+        .ui_form = sim_ui_form,
+        .ui_pulldown = sim_ui_pulldown,
+        .ui_text = sim_ui_text,
+        .ui_number = sim_ui_number,
+        .ui_date = sim_ui_date,
+        .ui_time = sim_ui_time,
+        .ui_title = sim_ui_title,
+        .ui_tabs = sim_ui_tabs,
+        .ui_view = sim_ui_view,
+        .ui_dialog = sim_ui_dialog,
+        .ui_view_leave = sim_ui_view_leave,
 };
 
 int main(int argc, char **argv) {
+#ifdef __EMSCRIPTEN__
+    if (argc < 2) { /* in a page: its drive is /drive, kept in the browser */
+        live = true;
+        drive_dir = "/drive";
+        make_dirs(drive_dir);
+        clock_gettime(CLOCK_MONOTONIC, &live_start);
+    } else
+#endif
     if (argc == 4 && strcmp(argv[1], "--live") == 0) {
         live = true;
         drive_dir = argv[2];

@@ -14,6 +14,9 @@ NM := $(PICO_TOOLCHAIN)/bin/arm-none-eabi-nm
 SIZE := $(PICO_TOOLCHAIN)/bin/arm-none-eabi-size
 
 SRC := $(wildcard src/*.c)
+# Its icon in the menu: icon.txt, 32 lines of 32, '#' black (px42f/pxicon.py).
+# Without one the menu draws the name's first letter in a frame.
+ICON_C := $(if $(wildcard icon.txt),build/icon.c)
 HEADERS := $(wildcard src/*.h) $(wildcard px42f/*.h)
 
 # The firmware's: Cortex-M33, Thumb, floats in integer registers (softfp).
@@ -27,14 +30,17 @@ LDFLAGS := $(ARCH) -T px42f/app.ld -nostartfiles --specs=nano.specs --specs=nosy
 
 all: build/$(NAME).bin
 
-build/$(NAME).elf: $(SRC) px42f/runtime.c px42f/app.ld $(HEADERS) | build
-	$(CC) $(CFLAGS) $(LDFLAGS) $(SRC) px42f/runtime.c -o $@
+build/$(NAME).elf: $(SRC) $(ICON_C) px42f/runtime.c px42f/app.ld $(HEADERS) | build
+	$(CC) $(CFLAGS) $(LDFLAGS) $(SRC) $(ICON_C) px42f/runtime.c -o $@
 	$(SIZE) $@
 
 build/$(NAME).bin: build/$(NAME).elf px42f/pxbin.py
 	$(OBJCOPY) -O binary -j .image $< build/$(NAME).img
 	$(NM) $< > build/$(NAME).sym
 	python3 px42f/pxbin.py build/$(NAME).img build/$(NAME).sym $@
+
+build/icon.c: icon.txt px42f/pxicon.py | build
+	python3 px42f/pxicon.py $< $@
 
 # The simulator: the same app code on the Mac. Screenshots in build/sim-out;
 # the drive is a copy of sim/drive, in build/sim-drive.
@@ -53,11 +59,14 @@ sim: build/sim
 live: build/sim
 	python3 sim/live.py build/sim sim/drive build/sim-drive "$(MAKE) build/sim"
 
+# `make web`: the simulator in a web page (px42f/web.mk).
+include px42f/web.mk
+
 # Onto the calculator's drive: Settings -> USB Drive -> Connect to Computer.
 install: build/$(NAME).bin
 	@test -d "$(DRIVE)/BIN/$(KIND)" || { echo "$(DRIVE)/BIN/$(KIND) not found: connect the PX-42F as a USB drive"; exit 1; }
 	cp build/$(NAME).bin "$(DRIVE)/BIN/$(KIND)/"
-	@echo "Copied. Eject the drive, then Settings -> Games & Apps."
+	@echo "Copied. Eject the drive: its icon is on the settings menu's home screen."
 
 build:
 	mkdir -p build
