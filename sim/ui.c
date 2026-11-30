@@ -62,6 +62,11 @@ static bool is_exit(int k, const char *const *tabs) {
     return is_back(k) || tab_is(tabs, k, "EXIT") || tab_is(tabs, k, "BACK");
 }
 
+/* The port's word for F6 (ui_port_t.leave). */
+static const char *leave_word(const ui_port_t *p) {
+    return p->leave != NULL ? p->leave : "EXIT";
+}
+
 static bool tab_live(const char *const *tabs, int k) {
     int s = soft_key(k);
     return s >= 0 && tabs != NULL && tabs[s] != NULL && tabs[s][0] != 0;
@@ -124,7 +129,7 @@ static void check_tab(int i, const char *t) {
     static const char *const words[] = {
         "SAVE",  "LOAD",  "USE",   "NEW",   "EDIT", "DEL",
         "RENAM", "IMPRT", "EXPRT", "FORMT", "START", "MOVE",  "FAV",   "UNFAV", "DONE",
-        "ENTER", "REPLC", "APPLY", "BACK",  "CANCL", "\x10",  "\x0f",  "\x10MON", "MON\x0f", "\x10YR", "YR\x0f"};
+        "ENTER", "REPLC", "APPLY", "BACK",  "CANCL", "PAGE1", "PAGE2", "INFO", "\x10",  "\x0f",  "\x10MON", "MON\x0f", "\x10YR", "YR\x0f", "MORE"};
     bool ok = false;
     for (size_t w = 0; w < sizeof(words) / sizeof(words[0]); w++)
         ok = ok || strcmp(t, words[w]) == 0;
@@ -167,6 +172,45 @@ void ui_tabs(const ui_port_t *p, const char *const *tabs) {
     }
 }
 
+/* A menu's pages: one up to six items, else five a page and MORE. */
+static int menu_pages(const px_ui_menu_t *m) {
+    return m->count <= 6 ? 1 : (m->count + 4) / 5;
+}
+
+/* The item on soft key `slot` of the page shown: its index, -1 none, -2 MORE. */
+static int menu_item(const px_ui_menu_t *m, int slot) {
+    if (menu_pages(m) == 1)
+        return slot < m->count ? slot : -1;
+    if (slot == 5)
+        return -2;
+    int i = m->page * 5 + slot;
+    return i < m->count ? i : -1;
+}
+
+void ui_menu_draw(const ui_port_t *p, const px_ui_menu_t *m) {
+    const char *tabs[6];
+    for (int slot = 0; slot < 6; slot++) {
+        int i = menu_item(m, slot);
+        tabs[slot] = i == -2 ? "MORE" : i >= 0 ? m->items[i] : "";
+    }
+    p->fill(0, UI_TABS_Y, PX_SCREEN_W, PX_SCREEN_H - UI_TABS_Y, 0);
+    ui_tabs(p, tabs);
+}
+
+int ui_menu_key(const ui_port_t *p, px_ui_menu_t *m, int key) {
+    if (m->page < 0 || m->page >= menu_pages(m))
+        m->page = 0;
+    if (key < 0 || (key & PX_KEY_RELEASED) || PX_KEY_ROW(key) != 0 || PX_KEY_COL(key) > 5)
+        return PX_UI_MENU_OTHER;
+    int i = menu_item(m, PX_KEY_COL(key));
+    if (i == -2) {
+        m->page = (m->page + 1) % menu_pages(m);
+        ui_menu_draw(p, m);
+        return PX_UI_MENU_MORE;
+    }
+    return i >= 0 && m->items[i][0] != 0 ? i : PX_UI_MENU_OTHER;
+}
+
 /* A picture, a row a string ('#' black) up to a NULL, at x, y. */
 static void picture(const ui_port_t *p, int x, int y, const char *const *rows, int black) {
     for (int r = 0; rows[r] != NULL; r++)
@@ -187,14 +231,15 @@ static const char *const box_tick[] = {".........", ".##...##.", ".###.###.", ".
                                        "..#####..", ".###.###.", ".##...##.", ".........", NULL};
 
 /* A list's tabs as shown: its own, ▲ ▼ on F4 F5 when there's more than one
- * row to move between (and the list left them free), EXIT on F6. */
-static void list_tabs(const char *const *given, int count, const char *out[6]) {
+ * row to move between (and the list left them free), the port's EXIT (or
+ * BACK) on F6. */
+static void list_tabs(const ui_port_t *p, const char *const *given, int count, const char *out[6]) {
     for (int i = 0; i < 6; i++)
         out[i] = given != NULL && given[i] != NULL ? given[i] : "";
     if (count > 1 && out[3][0] == 0 && out[4][0] == 0)
         out[3] = "^", out[4] = "\x0e";
     if (out[5][0] == 0)
-        out[5] = "EXIT";
+        out[5] = leave_word(p);
 }
 
 static int list_first(const px_ui_list_t *l) {
@@ -244,7 +289,7 @@ void ui_list_draw(const ui_port_t *p, const px_ui_list_t *l) {
         p->fill(PX_SCREEN_W - 2, top, 2, bottom - top, 1);
     }
     const char *tabs[6];
-    list_tabs(l->tabs, l->count, tabs);
+    list_tabs(p, l->tabs, l->count, tabs);
     ui_tabs(p, tabs);
 }
 
@@ -280,7 +325,7 @@ int ui_list(const ui_port_t *p, px_ui_list_t *l) {
         ui_list_draw(p, l);
         p->show();
         const char *tabs[6];
-        list_tabs(l->tabs, l->count, tabs);
+        list_tabs(p, l->tabs, l->count, tabs);
         int k = p->key();
         if (k == PX_UI_QUIT)
             return PX_UI_QUIT;
@@ -332,7 +377,7 @@ static const char *view_line(const char *s, int *len, int cols) {
 }
 
 int ui_view(const ui_port_t *p, const char *title, const char *text) {
-    return ui_view_leave(p, title, text, "EXIT");
+    return ui_view_leave(p, title, text, leave_word(p));
 }
 
 int ui_view_leave(const ui_port_t *p, const char *title, const char *text, const char *leave) {
@@ -759,9 +804,10 @@ int ui_text(const ui_port_t *p, const char *title, const char *prompt, char *tex
     }
 }
 
-static const char *const step_tabs[6] = {"ENTER", "", "", "^", "\x0e", "EXIT"};
+
 
 int ui_number(const ui_port_t *p, const char *title, const char *prompt, int *value, int min, int max) {
+    const char *const step_tabs[6] = {"ENTER", "", "", "^", "\x0e", leave_word(p)};
     int v = *value < min ? min : *value > max ? max : *value;
     bool typing = false;
     const char *error = NULL;
@@ -795,7 +841,7 @@ int ui_number(const ui_port_t *p, const char *title, const char *prompt, int *va
             typing = false;
             v += move;
             v = v < min ? min : v > max ? max : v;
-        } else if (tab_is(step_tabs, k, "EXIT") || (is_back(k) && !typing)) {
+        } else if (tab_is(step_tabs, k, step_tabs[5]) || (is_back(k) && !typing)) {
             return PX_UI_BACK;
         } else if (PLACE(k) == PX_KEY_BACKSPACE) {
             v /= 10;
@@ -862,7 +908,7 @@ static void add_months(int *y, int *m, int *d, int n) {
 }
 
 int ui_date(const ui_port_t *p, const char *title, int *year, int *month, int *day) {
-    static const char *const tabs[6] = {"ENTER", "\x10MON", "MON\x0f", "\x10YR", "YR\x0f", "EXIT"};
+    const char *const tabs[6] = {"ENTER", "\x10MON", "MON\x0f", "\x10YR", "YR\x0f", leave_word(p)};
     static const char *const names[12] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
                                           "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
     int y = *year, m = *month, d = *day;
@@ -926,7 +972,7 @@ int ui_date(const ui_port_t *p, const char *title, int *year, int *month, int *d
 
 int ui_time(const ui_port_t *p, const char *title, const char *prompt, int *hours, int *minutes, int *seconds,
             int flags) {
-    static const char *const tabs[6] = {"ENTER", "\x10", "\x0f", "^", "\x0e", "EXIT"};
+    const char *const tabs[6] = {"ENTER", "\x10", "\x0f", "^", "\x0e", leave_word(p)};
     bool duration = flags & PX_UI_TIME_DURATION, h12 = !duration && (flags & PX_UI_TIME_12H);
     int nfields = 2 + ((flags & PX_UI_TIME_SECONDS) != 0) + h12;
     int v[4] = {*hours, *minutes, seconds != NULL ? *seconds : 0, 0};
@@ -1110,7 +1156,7 @@ int ui_form(const ui_port_t *p, px_ui_form_t *form) {
         if (k == UI_REDRAW || count == 0)
             continue;
         const char *tabs[6];
-        list_tabs(form->tabs, count, tabs);
+        list_tabs(p, form->tabs, count, tabs);
         if (tab_is(tabs, k, "ENTER")) /* a settings form's F1: does what the key does */
             k = PX_KEY_ENTER;
         int move = up_down(k, tabs);

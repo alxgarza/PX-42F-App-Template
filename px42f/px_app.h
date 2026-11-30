@@ -41,7 +41,7 @@ extern "C" {
  *    from n up, and an older firmware refuses it. */
 
 #define PX_APP_MAGIC       0x50415850u /* "PXAP" */
-#define PX_APP_API_VERSION 11 /* 2: decimal numbers; 3: on_key(); 4: MIDI; 5: shapes; 6: alarms; 7: printing; 8: sprites; 9: 160 KB; 10: ui_*(); 11: ui_dialog() with an icon and buttons, ui_view_leave() */
+#define PX_APP_API_VERSION 12 /* 2: decimal numbers; 3: on_key(); 4: MIDI; 5: shapes; 6: alarms; 7: printing; 8: sprites; 9: 160 KB; 10: ui_*(); 11: ui_dialog() with an icon and buttons, ui_view_leave(); 12: ui_menu_*() */
 #define PX_APP_BASE        0x20058000u
 #define PX_APP_RAM         0x28000u /* 160 KB, to the end of RAM */
 
@@ -309,6 +309,19 @@ typedef struct px_ui_form {
     int selected;         /* the highlighted field, in and out */
 } px_ui_form_t;
 
+/* A soft menu longer than six tabs, as Plus42's and the CAS's: up to six
+ * items it's one row; more, and each page is five items with MORE on F6,
+ * which turns to the next page (after the last, the first). The app draws
+ * it with ui_menu_draw() and gives each key() to ui_menu_key(): */
+typedef struct {
+    const char *const *items; /* the tabs' words; "" is a blank place */
+    int count;
+    int page;                 /* the page shown, in and out (0: the first) */
+} px_ui_menu_t;
+
+#define PX_UI_MENU_OTHER (-1) /* not a pick: another key, a key let go, a blank tab */
+#define PX_UI_MENU_MORE  (-3) /* MORE turned the page: the tabs are redrawn, show() them */
+
 typedef struct px_api {
     uint32_t version; /* the firmware's PX_APP_API_VERSION */
     uint8_t *screen;
@@ -524,6 +537,13 @@ typedef struct px_api {
     /* ui_view() with `leave` for the tab that goes back (NULL: "EXIT"):
      * "BACK" for help that returns to the app's own screen. */
     int (*ui_view_leave)(const char *title, const char *text, const char *leave);
+    /* ----- version 12: soft menus (px_ui_menu_t, above) ----- */
+    /* Draws the menu's page in the tab row (the row cleared first). */
+    void (*ui_menu_draw)(const px_ui_menu_t *menu);
+    /* What key() returned, for the menu: the item picked (its index in
+     * items), PX_UI_MENU_MORE or PX_UI_MENU_OTHER. Both only draw:
+     * show() puts the tabs up. */
+    int (*ui_menu_key)(px_ui_menu_t *menu, int key);
 } px_api_t;
 
 #ifdef __cplusplus

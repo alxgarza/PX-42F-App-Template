@@ -587,6 +587,23 @@ px->ui_title("Preview", NULL);
 draw_picture(0, PX_UI_TOP);
 px->ui_tabs((const char *const[6]){"USE", "", "", "", "", "EXIT"});
 px->show();</code></pre></li>
+  <li><code>ui_menu_draw(&amp;menu)</code> and <code>ui_menu_key(&amp;menu, key)</code> (API version 12) are a soft menu longer than six tabs, as Plus42's and the CAS's. A <code>px_ui_menu_t</code> holds the words (<code>items</code>, <code>count</code>; <code>""</code> is a blank place) and the page shown (<code>page</code>, 0 the first). With six items or fewer it's one row. With more, each page shows five and MORE on F6, which turns to the next page, and after the last back to the first. Give every key <code>key()</code> returns to <code>ui_menu_key()</code>: it returns the item picked (its index in <code>items</code>, whatever the page), <code>PX_UI_MENU_MORE</code> when MORE turned the page (the tabs are already redrawn: call <code>show()</code>), or <code>PX_UI_MENU_OTHER</code> for any other key, a key let go or a blank tab, which is then yours. Both only draw, like <code>ui_tabs()</code>.
+<pre><code>static const char *const words[] = {"NEW", "EDIT", "DEL", "SAVE", "LOAD", "SORT", "FIND", "INFO"};
+static px_ui_menu_t menu = {words, 8, 0};    /* NEW EDIT DEL SAVE LOAD MORE, then SORT FIND INFO MORE */
+
+px->ui_menu_draw(&amp;menu);
+px->show();
+for (;;) {
+    int key = px->key(0);
+    if (key == PX_KEY_QUIT)
+        return PX_EXIT_MENU;
+    int pick = px->ui_menu_key(&amp;menu, key);
+    if (pick == PX_UI_MENU_MORE)
+        px->show();
+    else if (pick == 0)
+        new_record();
+    /* ... and PX_UI_MENU_OTHER: the app's own keys */
+}</code></pre></li>
   <li><code>ui_pulldown(y, h, items, count, &amp;choice)</code> opens a list under the rows <code>y</code> to <code>y + h - 1</code> of your own screen (over them if there's no room below), at the right. The rest of the screen stays.</li>
   <li><code>ui_text(title, prompt, text, max, chars)</code>: typing uses the letters on the keys, and <kbd>SHIFT</kbd> then a digit key for a digit. <code>PX_UI_CHARS_NAME</code> gives A-Z, 0-9 and <code>-</code> (never empty), <code>PX_UI_CHARS_LABEL</code> A-Z and 0-9, <code>PX_UI_CHARS_TEXT</code> also the space and <code>: , ? _</code>. It has no tabs, because the top row of keys types A-F here: <kbd>ENTER</kbd> finishes, <kbd>&larr;</kbd> deletes and backs out when it's empty.</li>
   <li><code>ui_number(title, prompt, &amp;value, min, max)</code>: digits type a new value, &uarr; &darr; step it.</li>
@@ -1096,7 +1113,7 @@ FAULT core1 PC=20060C41 LR=200608B5 ...</code></pre>
 <!-- ============================================================ -->
 <h2 id="versions">21. Versions</h2>
 
-<p><code>px_app.h</code> has <code>PX_APP_API_VERSION</code>, now 10. Version 2 added the decimal numbers, version 3 <code>on_key()</code>, version 4 MIDI, version 5 the shapes, version 6 the alarms, version 7 printing, version 8 sprites, version 9 160 KB of RAM (from <code>0x20058000</code>), version 10 the standard screens. New firmware only adds functions at the end of the table and raises the number, so:</p>
+<p><code>px_app.h</code> has <code>PX_APP_API_VERSION</code>, now 12. Version 2 added the decimal numbers, version 3 <code>on_key()</code>, version 4 MIDI, version 5 the shapes, version 6 the alarms, version 7 printing, version 8 sprites, version 9 160 KB of RAM (from <code>0x20058000</code>), version 10 the standard screens, version 11 <code>ui_dialog()</code>'s icon and buttons and <code>ui_view_leave()</code>, version 12 soft menus. New firmware only adds functions at the end of the table and raises the number, so:</p>
 <ul>
   <li>An app keeps working on every later firmware.</li>
   <li>A calculator with older firmware than the app was built for refuses it ("Needs a newer firmware"), rather than calling a function it doesn't have.</li>
@@ -1187,6 +1204,8 @@ FAULT core1 PC=20060C41 LR=200608B5 ...</code></pre>
 <tr><td><code>int ui_number(title, prompt, &amp;value, min, max)</code></td><td>A whole number in a range.</td></tr>
 <tr><td><code>int ui_date(title, &amp;year, &amp;month, &amp;day)</code></td><td>The calendar.</td></tr>
 <tr><td><code>int ui_time(title, prompt, &amp;h, &amp;m, &amp;s, flags)</code></td><td>A time of day, or a length of time.</td></tr>
+<tr><td><code>void ui_menu_draw(px_ui_menu_t *menu)</code></td><td>A soft menu's page in the tab row (version 12).</td></tr>
+<tr><td><code>int ui_menu_key(px_ui_menu_t *menu, key)</code></td><td>A key for the menu: the item picked, MORE turning the page, or not the menu's (version 12).</td></tr>
 <tr><th colspan="2">Return values of <code>app_main()</code></th></tr>
 <tr><td><code>PX_EXIT_MENU</code> (0)</td><td>Back to Settings &rarr; Games &amp; Apps.</td></tr>
 <tr><td><code>PX_EXIT_OFF</code> (1)</td><td>Turn the calculator off.</td></tr>

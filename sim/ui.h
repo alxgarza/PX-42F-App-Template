@@ -28,6 +28,10 @@ typedef struct {
     int (*shifted)(void);                /* SHIFT is waiting: the sign in the title bar */
     void (*clock)(char *buf, int size);  /* the time in the title bar; NULL: none */
     void (*beep)(void);                  /* a key that does nothing here */
+    /* F6's word wherever a screen fills it in (lists, forms, numbers, the
+     * calendar, the time, long text): NULL "EXIT" (apps); the settings
+     * menu's "BACK" (the user's choice). It does what the EXIT key does. */
+    const char *leave;
 } ui_port_t;
 
 /* The pieces, for screens of their own that look the same. */
@@ -66,6 +70,10 @@ int ui_dialog_buttons(const ui_port_t *p, int icon, const char *text, const char
 int ui_date(const ui_port_t *p, const char *title, int *year, int *month, int *day);
 int ui_time(const ui_port_t *p, const char *title, const char *prompt, int *hours, int *minutes, int *seconds,
             int flags);
+
+/* Soft menus (px_ui_menu_t): a page in the tab row, and a key for it. */
+void ui_menu_draw(const ui_port_t *p, const px_ui_menu_t *m);
+int ui_menu_key(const ui_port_t *p, px_ui_menu_t *m, int key);
 
 /* What a form's row shows for a field: the value, or `shown`. */
 void ui_field_value(const px_ui_field_t *f, char *buf, int size);

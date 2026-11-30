@@ -628,6 +628,14 @@ static int sim_ui_view_leave(const char *title, const char *text, const char *le
     return ui_view_leave(&sim_ui, title, text, leave != NULL ? leave : "EXIT");
 }
 
+static void sim_ui_menu_draw(const px_ui_menu_t *menu) {
+    ui_menu_draw(&sim_ui, menu);
+}
+
+static int sim_ui_menu_key(px_ui_menu_t *menu, int key) {
+    return ui_menu_key(&sim_ui, menu, key);
+}
+
 /* As the firmware's: the app's screen comes back after it, millis() stands
  * still meanwhile, and the keys pressed in it aren't the app's. */
 static int sim_ui_dialog(int icon, const char *text, const char *left, const char *right) {
@@ -1186,6 +1194,8 @@ static const px_api_t sim_api = {
         .ui_view = sim_ui_view,
         .ui_dialog = sim_ui_dialog,
         .ui_view_leave = sim_ui_view_leave,
+        .ui_menu_draw = sim_ui_menu_draw,
+        .ui_menu_key = sim_ui_menu_key,
 };
 
 int main(int argc, char **argv) {
